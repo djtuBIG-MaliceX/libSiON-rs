@@ -666,6 +666,12 @@ impl SiONDriver {
         self.sequencer.borrow().get_tracks().len() as i32
     }
 
+    /// Exact number of playback passes of looping (`$`) sequences; 0 when the
+    /// song has no `$` or has not wrapped yet. See `SiMMLSequencer`.
+    pub fn get_repeat_all_count(&self) -> i32 {
+        self.sequencer.borrow().get_repeat_all_count()
+    }
+
     /// Live playback tracks built from the compiled song data (internal id
     /// type `MML_TRACK`). Excludes driver-triggered voices (`note_on` →
     /// `DRIVER_NOTE`, `sequence_on` → `DRIVER_SEQUENCE`) by construction, so

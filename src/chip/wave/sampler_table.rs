@@ -55,13 +55,31 @@ impl SiopmWaveSamplerTable {
     /// the commented-out intent), `_stencil` is dereferenced without a null
     /// check, and the index is used unchecked — an out-of-range index panics
     /// here exactly like C++ `std::vector` UB.
+    /// True when a sample is assigned to `p_sample_number` in this table.
+    pub fn has_sample(&self, p_sample_number: usize) -> bool {
+        self.table
+            .get(p_sample_number)
+            .map_or(false, |sample| sample.is_some())
+    }
+
     pub fn get_sample(&self, p_sample_number: usize) -> Option<Rc<RefCell<SiopmWaveSamplerData>>> {
-        // if (_stencil.is_valid() && _stencil->_table[p_sample_number].is_valid()) {
-        if self.stencil.as_ref().unwrap().borrow().table.len() < p_sample_number {
-            return self.stencil.as_ref().unwrap().borrow().table[p_sample_number].clone();
+        // Intended C++ condition (the upstream `size() < p_sample_number`
+        // comparison is inverted and its null stencil dereference crashes).
+        // The global table's stencil is the compiled song's table, which is
+        // where `#SAMPLER` stores its samples; without this an MML-defined
+        // sample is never found and playback is silent.
+        if let Some(stencil) = &self.stencil {
+            let stencil = stencil.borrow();
+            if p_sample_number < stencil.table.len() {
+                if let Some(sample) = stencil.table.get(p_sample_number) {
+                    if sample.is_some() {
+                        return sample.clone();
+                    }
+                }
+            }
         }
 
-        self.table[p_sample_number].clone()
+        self.table.get(p_sample_number).and_then(|s| s.clone())
     }
 
     /// C++ `SiOPMWaveSamplerTable::set_sample(p_sample, p_key_range_from = 0, p_key_range_to = -1)`.

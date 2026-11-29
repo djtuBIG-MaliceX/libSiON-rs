@@ -65,6 +65,9 @@ pub struct MMLEvent {
     next: Option<MmlEventRef>,
     /// Repeating event.
     jump: Option<MmlEventRef>,
+    /// UTF-16 offset in the original MML source this event came from
+    /// (macro expansions point at the invocation site), or -1.
+    src_pos: i32,
 }
 
 impl MMLEvent {
@@ -87,6 +90,14 @@ impl MMLEvent {
         self.length = p_value;
     }
 
+    /// UTF-16 offset in the original MML text (host-facing playhead).
+    pub fn get_src_pos(&self) -> i32 {
+        self.src_pos
+    }
+    pub fn set_src_pos(&mut self, p_value: i32) {
+        self.src_pos = p_value;
+    }
+
     pub fn get_next(&self) -> Option<MmlEventRef> {
         self.next
     }
@@ -107,6 +118,7 @@ impl MMLEvent {
 
         self.next = None;
         self.jump = None;
+        self.src_pos = -1;
     }
 
     pub fn as_text(&self) -> String {
@@ -270,6 +282,7 @@ impl MMLEvent {
             length: 0,
             next: None,
             jump: None,
+            src_pos: -1,
         };
         if p_id > 1 {
             e.initialize(p_id, p_data, p_length);

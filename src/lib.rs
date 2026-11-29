@@ -16,6 +16,9 @@ pub mod sion_enums;
 
 pub mod chip;
 pub mod core;
+
+/// C ABI for embedding hosts (mml2vgm IDE).
+pub mod capi;
 pub mod effector;
 pub mod events;
 pub mod sequencer;

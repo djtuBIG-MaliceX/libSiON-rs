@@ -202,6 +202,9 @@ pub struct MMLSequencerBase {
     event_global_flags: Vec<bool>,
 
     // Compilation and processing.
+    /// Source map produced by `_on_before_compile` (per-byte UTF-16 offsets
+    /// into the original MML), consumed by `prepare_compile`.
+    pub pending_src_map: Vec<u32>,
     // Leftover of buffer sample count in processing.
     process_buffer_sample_count: i32,
     // Leftover of buffer sample count in global sequence.
@@ -366,6 +369,15 @@ impl MMLSequencerBase {
         }
     }
 
+    pub(crate) fn current_set_src_pos(&mut self, p_value: i32) {
+        match self.current.expect("MMLSequencer: current executor is null") {
+            CurrentExecutor::Global => self.global_executor.set_last_src_pos(p_value),
+            CurrentExecutor::Track(executor) => unsafe {
+                (*executor).set_last_src_pos(p_value)
+            },
+        }
+    }
+
     pub(crate) fn current_get_residue(&self) -> i32 {
         match self.current.expect("MMLSequencer: current executor is null") {
             CurrentExecutor::Global => self.global_executor.get_residue_sample_count(),
@@ -527,6 +539,7 @@ impl MMLSequencerBase {
             event_command_letter_map,
             event_handlers,
             event_global_flags,
+            pending_src_map: Vec::new(),
             process_buffer_sample_count: 0,
             global_buffer_sample_count: 0,
             global_execute_sample_count: 0,
@@ -824,7 +837,10 @@ pub trait MMLSequencerTrait {
         }
 
         let settings = self.base().get_parser_settings();
-        parser.borrow_mut().prepare_parse(settings, mml_string);
+        let src_map = std::mem::take(&mut self.base_mut().pending_src_map);
+        parser
+            .borrow_mut()
+            .prepare_parse_with_source(settings, mml_string, src_map);
         true
     }
 
@@ -1151,10 +1167,18 @@ pub trait MMLSequencerTrait {
                 Some(ev) => {
                     // Update global execute sample count in some event
                     // handlers.
-                    let id = {
+                    let (id, src_pos) = {
                         let parser = mml_parser::instance();
-                        parser.borrow().events[ev].get_id()
+                        let event = &parser.borrow().events[ev];
+                        (event.get_id(), event.get_src_pos())
                     };
+                    if src_pos >= 0
+                        && (id == mml_event::NOTE
+                            || id == mml_event::REST
+                            || id == mml_event::DRIVER_NOTE)
+                    {
+                        self.base_mut().current_set_src_pos(src_pos);
+                    }
                     match dispatch_event(self, id, ev) {
                         Dispatch::Handled(next) => {
                             event = next;
@@ -1236,10 +1260,18 @@ pub trait MMLSequencerTrait {
                 Some(ev) => {
                     // Update process buffer sample count in some event
                     // handlers.
-                    let id = {
+                    let (id, src_pos) = {
                         let parser = mml_parser::instance();
-                        parser.borrow().events[ev].get_id()
+                        let event = &parser.borrow().events[ev];
+                        (event.get_id(), event.get_src_pos())
                     };
+                    if src_pos >= 0
+                        && (id == mml_event::NOTE
+                            || id == mml_event::REST
+                            || id == mml_event::DRIVER_NOTE)
+                    {
+                        self.base_mut().current_set_src_pos(src_pos);
+                    }
                     match dispatch_event(self, id, ev) {
                         Dispatch::Handled(next) => {
                             event = next;

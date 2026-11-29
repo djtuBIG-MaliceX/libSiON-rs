@@ -230,6 +230,12 @@ pub struct MMLParser {
     static_length: i32,
     static_octave: i32,
     static_note_shift: i32,
+
+    /// Per-byte UTF-16 offsets into the original MML text for the string
+    /// being parsed (built by `_on_before_compile`; empty = no mapping).
+    src_map: Vec<u32>,
+    /// Source offset of the token currently being parsed.
+    current_src_pos: i32,
 }
 
 thread_local! {
@@ -297,6 +303,8 @@ impl MMLParser {
             static_length: 0,
             static_octave: 0,
             static_note_shift: 0,
+            src_map: Vec::new(),
+            current_src_pos: -1,
         };
         // `_terminator = new MMLEvent(0);` — index 0 of the arena; the C++
         // constructor skips `initialize()` for id 0, which leaves exactly the
@@ -577,6 +585,7 @@ impl MMLParser {
 
     fn push_mml_event(&mut self, p_event_id: i32, p_data: i32, p_length: i32) -> MmlEventRef {
         let new_event = self.alloc_event(p_event_id, p_data, p_length);
+        self.events[new_event].set_src_pos(self.current_src_pos);
         self.events[self.last_event].set_next(Some(new_event));
         self.last_event = new_event;
 
@@ -671,8 +680,21 @@ impl MMLParser {
     /// Rust shares the [`MMLParserSettings`] through an `Rc` so live edits
     /// keep the aliasing semantics.
     pub fn prepare_parse(&mut self, p_settings: Rc<RefCell<MMLParserSettings>>, p_mml: String) {
+        self.prepare_parse_with_source(p_settings, p_mml, Vec::new());
+    }
+
+    /// `prepare_parse()` with a per-byte source map (UTF-16 offsets into the
+    /// original MML text). Byte offsets produced by the scanner index it.
+    pub fn prepare_parse_with_source(
+        &mut self,
+        p_settings: Rc<RefCell<MMLParserSettings>>,
+        p_mml: String,
+        p_src_map: Vec<u32>,
+    ) {
         self.settings = Some(p_settings);
         self.mml_string = p_mml;
+        self.src_map = p_src_map;
+        self.current_src_pos = -1;
         self.parsing_time = ticks_msec() as i32;
 
         self.create_mml_regex(true);
@@ -737,6 +759,10 @@ impl MMLParser {
         let ranges = search_all(&re, &subject, self.mml_regex_last_index);
 
         for (start, _end) in ranges {
+            self.current_src_pos = self
+                .src_map
+                .get(start)
+                .map_or(-1, |pos| *pos as i32);
             // Leftmost-first re-find at the recorded start reproduces the
             // original `RegExMatch` capture set.
             let Some(caps) = re.captures_at(&subject, start) else {

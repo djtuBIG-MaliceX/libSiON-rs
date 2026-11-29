@@ -222,7 +222,10 @@ impl SiopmWaveSamplerData {
             i >>= 1;
         }
 
-        i - 22
+        // A head shorter than the 0.5 ms window would otherwise produce a
+        // negative index (upstream quirk); a negative start silences the
+        // whole sample in the streaming path.
+        (i - 22).max(0)
     }
 
     /// C++ `SiOPMWaveSamplerData::_seek_end_gap`.

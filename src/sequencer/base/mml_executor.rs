@@ -27,6 +27,11 @@ pub struct MMLExecutor {
     note_event: MmlEventRef,
 
     current_tick_count: i32,
+    /// Number of completed passes through a `$` (REPEAT_ALL) sequence.
+    /// Exposed for hosts that need an exact pass count (see `capi`).
+    pub repeat_all_count: i32,
+    /// Source offset (UTF-16) of the last note/rest this executor ran.
+    last_src_pos: i32,
     // Stack of counters.
     repeat_counters: VecDeque<i32>,
     residue_sample_count: i32,
@@ -57,6 +62,16 @@ impl MMLExecutor {
         } else {
             self.pointer
         }
+    }
+
+    /// Source offset (UTF-16) of the last note/rest event run by this
+    /// executor; -1 before any note. Used by hosts for the playhead.
+    pub fn get_last_src_pos(&self) -> i32 {
+        self.last_src_pos
+    }
+
+    pub fn set_last_src_pos(&mut self, p_value: i32) {
+        self.last_src_pos = p_value;
     }
 
     pub fn get_repeat_end_counter(&self) -> i32 {
@@ -117,6 +132,7 @@ impl MMLExecutor {
 
         self.repeat_counters.clear();
         self.current_tick_count = 0;
+        self.last_src_pos = -1;
         self.residue_sample_count = 0;
         self.decimal_fraction_sample_count = 0;
     }
@@ -283,6 +299,12 @@ impl MMLExecutor {
     pub fn on_sequence_tail(&mut self, _p_event: MmlEventRef) -> Option<MmlEventRef> {
         self.repeat_end_counter += 1;
 
+        // `$` was seen: the tail jumps back to the repeat point, so this is a
+        // completed playback pass. Counted for hosts that need the pass index.
+        if self.repeat_point.is_some() {
+            self.repeat_all_count += 1;
+        }
+
         self.repeat_point
     }
 
@@ -312,6 +334,7 @@ impl MMLExecutor {
 
         self.repeat_counters.clear();
         self.current_tick_count = 0;
+        self.last_src_pos = -1;
         self.residue_sample_count = 0;
         self.decimal_fraction_sample_count = 0;
     }
@@ -341,6 +364,8 @@ impl MMLExecutor {
             bend_event,
             note_event,
             current_tick_count: 0,
+            repeat_all_count: 0,
+            last_src_pos: -1,
             repeat_counters: VecDeque::new(),
             residue_sample_count: 0,
             decimal_fraction_sample_count: 0,
