@@ -26,6 +26,10 @@ pub struct WasmPlayer {
 
 #[wasm_bindgen]
 impl WasmPlayer {
+    /// `p_channels` must be 2. SiON realtime rendering (`stream_block` →
+    /// `render_chunk`) always produces interleaved stereo regardless of the
+    /// driver's channel setting; a 1-channel block would silently truncate
+    /// every chunk and play back at half speed.
     #[wasm_bindgen(constructor)]
     pub fn new(p_sample_rate: u32, p_channels: u32) -> WasmPlayer {
         INIT.call_once(sion::initialize);
@@ -59,10 +63,9 @@ impl WasmPlayer {
         self.driver.set_volume(p_value);
     }
 
-    /// Fills ALL of `p_out` (interleaved frames, `frames * channels`
-    /// samples) from the driver; zero-fills the remainder once streaming
-    /// has finished so the JS audio stream stays alive and silent.
-    /// Returns `p_out.len()`.
+    /// Fills ALL of `p_out` (interleaved stereo, `frames * 2` samples) from
+    /// the driver; zero-fills the remainder once streaming has finished so
+    /// the JS audio stream stays alive and silent. Returns `p_out.len()`.
     pub fn pump(&mut self, p_out: &mut [f32]) -> usize {
         let mut pos = 0;
         while pos < p_out.len() {

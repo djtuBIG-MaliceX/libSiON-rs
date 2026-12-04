@@ -1,7 +1,11 @@
 import init, { WasmPlayer } from "./pkg/libsion_wasm.js";
 
 const PLAYER_RATE = 44100;
-const BUFFER_SIZE = 4096;
+const BUFFER_SIZE = 4096; // frames per audio callback
+// SiON realtime rendering always emits interleaved stereo regardless of the
+// driver's channel setting (src/core/driver.rs `stream_block`/`render_chunk`),
+// so the player is driven with 2 channels and de-interleaved into L/R below.
+const CHANNELS = 2;
 
 // Compat shim: glue may expose camelCase renames or raw snake_case.
 const isStreaming = (p) => (p.isStreaming ?? p.is_streaming).call(p);
@@ -22,8 +26,8 @@ let processor = null;
 let activeMml = "";
 let latestPeak = 0;
 let meterLevel = 0;
-const scratch = new Float32Array(BUFFER_SIZE);
-const scopeData = new Float32Array(BUFFER_SIZE);
+const scratch = new Float32Array(BUFFER_SIZE * CHANNELS); // interleaved stereo from pump
+const scopeData = new Float32Array(BUFFER_SIZE);          // left channel for the scope
 
 function setStatus(text, state) {
   statusEl.textContent = text;
@@ -44,13 +48,14 @@ function engineError(err) {
 
 function startProcessor() {
   stopProcessor();
-  processor = audioCtx.createScriptProcessor(BUFFER_SIZE, 1, 1);
+  processor = audioCtx.createScriptProcessor(BUFFER_SIZE, CHANNELS, CHANNELS);
   processor.onaudioprocess = onAudioProcess;
   processor.connect(audioCtx.destination);
 }
 
 function onAudioProcess(event) {
-  const out = event.outputBuffer.getChannelData(0);
+  const outL = event.outputBuffer.getChannelData(0);
+  const outR = event.outputBuffer.getChannelData(1);
   let written = 0;
   try {
     written = Number(player.pump(scratch));
@@ -58,15 +63,23 @@ function onAudioProcess(event) {
     engineError(err);
     return;
   }
-  const n = Math.min(written >>> 0, out.length);
-  if (n > 0) out.set(scratch.subarray(0, n));
-  if (n < out.length) out.fill(0, n);
-  scopeData.set(scratch.subarray(0, n));
-  if (n < scopeData.length) scopeData.fill(0, n);
+  const frames = Math.min(written >> 1, outL.length);
   let peak = 0;
-  for (let i = 0; i < n; i++) {
-    const a = Math.abs(scratch[i]);
-    if (a > peak) peak = a;
+  for (let i = 0; i < frames; i++) {
+    const l = scratch[2 * i];
+    const r = scratch[2 * i + 1];
+    outL[i] = l;
+    outR[i] = r;
+    scopeData[i] = l;
+    const al = Math.abs(l);
+    if (al > peak) peak = al;
+    const ar = Math.abs(r);
+    if (ar > peak) peak = ar;
+  }
+  for (let i = frames; i < outL.length; i++) {
+    outL[i] = 0;
+    outR[i] = 0;
+    scopeData[i] = 0;
   }
   latestPeak = peak;
   let streaming = false;
@@ -147,7 +160,7 @@ function draw() {
 async function boot() {
   try {
     await init();
-    player = new WasmPlayer(PLAYER_RATE, 1);
+    player = new WasmPlayer(PLAYER_RATE, CHANNELS);
     player.set_volume(Number(volumeEl.value));
     playBtn.disabled = false;
     stopBtn.disabled = false;
