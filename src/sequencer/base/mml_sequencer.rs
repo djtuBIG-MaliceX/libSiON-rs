@@ -205,6 +205,7 @@ pub struct MMLSequencerBase {
     /// Source map produced by `_on_before_compile` (per-byte UTF-16 offsets
     /// into the original MML), consumed by `prepare_compile`.
     pub pending_src_map: Vec<u32>,
+    pub pending_src_map2: Vec<i32>,
     // Leftover of buffer sample count in processing.
     process_buffer_sample_count: i32,
     // Leftover of buffer sample count in global sequence.
@@ -366,6 +367,15 @@ impl MMLSequencerBase {
         match self.current.expect("MMLSequencer: current executor is null") {
             CurrentExecutor::Global => self.global_executor.set_pointer(p_event),
             CurrentExecutor::Track(executor) => unsafe { (*executor).set_pointer(p_event) },
+        }
+    }
+
+    pub(crate) fn current_set_src_pos2(&mut self, p_value: i32) {
+        match self.current.expect("MMLSequencer: current executor is null") {
+            CurrentExecutor::Global => self.global_executor.set_last_src_pos2(p_value),
+            CurrentExecutor::Track(executor) => unsafe {
+                (*executor).set_last_src_pos2(p_value)
+            },
         }
     }
 
@@ -540,6 +550,7 @@ impl MMLSequencerBase {
             event_handlers,
             event_global_flags,
             pending_src_map: Vec::new(),
+            pending_src_map2: Vec::new(),
             process_buffer_sample_count: 0,
             global_buffer_sample_count: 0,
             global_execute_sample_count: 0,
@@ -838,9 +849,10 @@ pub trait MMLSequencerTrait {
 
         let settings = self.base().get_parser_settings();
         let src_map = std::mem::take(&mut self.base_mut().pending_src_map);
+        let src_map2 = std::mem::take(&mut self.base_mut().pending_src_map2);
         parser
             .borrow_mut()
-            .prepare_parse_with_source(settings, mml_string, src_map);
+            .prepare_parse_with_source(settings, mml_string, src_map, src_map2);
         true
     }
 
@@ -1167,10 +1179,10 @@ pub trait MMLSequencerTrait {
                 Some(ev) => {
                     // Update global execute sample count in some event
                     // handlers.
-                    let (id, src_pos) = {
+                    let (id, src_pos, src_pos2) = {
                         let parser = mml_parser::instance();
                         let event = &parser.borrow().events[ev];
-                        (event.get_id(), event.get_src_pos())
+                        (event.get_id(), event.get_src_pos(), event.get_src_pos2())
                     };
                     if src_pos >= 0
                         && (id == mml_event::NOTE
@@ -1178,6 +1190,7 @@ pub trait MMLSequencerTrait {
                             || id == mml_event::DRIVER_NOTE)
                     {
                         self.base_mut().current_set_src_pos(src_pos);
+                        self.base_mut().current_set_src_pos2(src_pos2);
                     }
                     match dispatch_event(self, id, ev) {
                         Dispatch::Handled(next) => {
@@ -1260,10 +1273,10 @@ pub trait MMLSequencerTrait {
                 Some(ev) => {
                     // Update process buffer sample count in some event
                     // handlers.
-                    let (id, src_pos) = {
+                    let (id, src_pos, src_pos2) = {
                         let parser = mml_parser::instance();
                         let event = &parser.borrow().events[ev];
-                        (event.get_id(), event.get_src_pos())
+                        (event.get_id(), event.get_src_pos(), event.get_src_pos2())
                     };
                     if src_pos >= 0
                         && (id == mml_event::NOTE
@@ -1271,6 +1284,7 @@ pub trait MMLSequencerTrait {
                             || id == mml_event::DRIVER_NOTE)
                     {
                         self.base_mut().current_set_src_pos(src_pos);
+                        self.base_mut().current_set_src_pos2(src_pos2);
                     }
                     match dispatch_event(self, id, ev) {
                         Dispatch::Handled(next) => {
@@ -1540,6 +1554,7 @@ mod tests {
         // C++ ERR_FAIL_COND_V wording in the sink, plus the
         // ERR_FAIL_COND_MSG wording of prepare_process, both in one test so
         // the process-wide error sink is not raced by parallel tests.
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = lines.clone();
         error::set_error_output(Some(Box::new(move |line| {

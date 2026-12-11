@@ -66,6 +66,35 @@ macro_rules! cpp_err_fail_cond_v_msg {
     };
 }
 
+/// Recoverable out-of-range variant of `cpp_err_fail_cond_msg!`.
+macro_rules! cpp_warn_fail_cond_msg {
+    ($cond:expr, $cond_text:expr, $msg:expr) => {
+        if $cond {
+            $crate::error::err_print_body(
+                &format!("{}\nCondition \"{}\" is true.", $msg, $cond_text),
+                true,
+            );
+            return;
+        }
+    };
+}
+
+/// Recoverable out-of-range variant of `cpp_err_fail_cond_v_msg!`.
+macro_rules! cpp_warn_fail_cond_v_msg {
+    ($cond:expr, $cond_text:expr, $retval:expr, $retval_text:expr, $msg:expr) => {
+        if $cond {
+            $crate::error::err_print_body(
+                &format!(
+                    "{}\nCondition \"{}\" is true. Returning: {}",
+                    $msg, $cond_text, $retval_text
+                ),
+                true,
+            );
+            return $retval;
+        }
+    };
+}
+
 /// C++ `ERR_CONTINUE_MSG(cond, msg)`.
 macro_rules! cpp_err_continue_msg {
     ($cond:expr, $cond_text:expr, $msg:expr) => {
@@ -234,8 +263,12 @@ pub struct MMLParser {
     /// Per-byte UTF-16 offsets into the original MML text for the string
     /// being parsed (built by `_on_before_compile`; empty = no mapping).
     src_map: Vec<u32>,
+    /// Macro-definition offsets (parallel to `src_map`, -1 outside macros).
+    src_map2: Vec<i32>,
     /// Source offset of the token currently being parsed.
     current_src_pos: i32,
+    /// Macro-definition offset of the token currently being parsed.
+    current_src_pos2: i32,
 }
 
 thread_local! {
@@ -304,7 +337,9 @@ impl MMLParser {
             static_octave: 0,
             static_note_shift: 0,
             src_map: Vec::new(),
+            src_map2: Vec::new(),
             current_src_pos: -1,
+            current_src_pos2: -1,
         };
         // `_terminator = new MMLEvent(0);` — index 0 of the arena; the C++
         // constructor skips `initialize()` for id 0, which leaves exactly the
@@ -586,6 +621,7 @@ impl MMLParser {
     fn push_mml_event(&mut self, p_event_id: i32, p_data: i32, p_length: i32) -> MmlEventRef {
         let new_event = self.alloc_event(p_event_id, p_data, p_length);
         self.events[new_event].set_src_pos(self.current_src_pos);
+        self.events[new_event].set_src_pos2(self.current_src_pos2);
         self.events[self.last_event].set_next(Some(new_event));
         self.last_event = new_event;
 
@@ -680,7 +716,7 @@ impl MMLParser {
     /// Rust shares the [`MMLParserSettings`] through an `Rc` so live edits
     /// keep the aliasing semantics.
     pub fn prepare_parse(&mut self, p_settings: Rc<RefCell<MMLParserSettings>>, p_mml: String) {
-        self.prepare_parse_with_source(p_settings, p_mml, Vec::new());
+        self.prepare_parse_with_source(p_settings, p_mml, Vec::new(), Vec::new());
     }
 
     /// `prepare_parse()` with a per-byte source map (UTF-16 offsets into the
@@ -690,11 +726,14 @@ impl MMLParser {
         p_settings: Rc<RefCell<MMLParserSettings>>,
         p_mml: String,
         p_src_map: Vec<u32>,
+        p_src_map2: Vec<i32>,
     ) {
         self.settings = Some(p_settings);
         self.mml_string = p_mml;
         self.src_map = p_src_map;
+        self.src_map2 = p_src_map2;
         self.current_src_pos = -1;
+        self.current_src_pos2 = -1;
         self.parsing_time = ticks_msec() as i32;
 
         self.create_mml_regex(true);
@@ -719,7 +758,7 @@ impl MMLParser {
             .borrow()
             .resolution;
         length = resolution / length;
-        cpp_err_fail_cond_v_msg!(
+        cpp_warn_fail_cond_v_msg!(
             length < 1 || length > resolution,
             "length < 1 || length > _settings->resolution",
             0,
@@ -763,6 +802,7 @@ impl MMLParser {
                 .src_map
                 .get(start)
                 .map_or(-1, |pos| *pos as i32);
+            self.current_src_pos2 = self.src_map2.get(start).copied().unwrap_or(-1);
             // Leftmost-first re-find at the recorded start reproduces the
             // original `RegExMatch` capture set.
             let Some(caps) = re.captures_at(&subject, start) else {
@@ -846,9 +886,15 @@ impl MMLParser {
                 }
                 // Length events.
                 else if event_str == "l" {
+                    let raw = group_str(&caps, REX_PARAM);
+                    let raw_length = if raw.is_empty() {
+                        i32::MIN
+                    } else {
+                        string::to_int(raw) as i32
+                    };
                     let length = self.parse_length(&caps);
                     let period = Self::parse_period(&caps);
-                    self.op_length(length, period);
+                    self.op_length(length, period, raw_length);
                 } else if event_str == "^" {
                     let length = self.parse_length(&caps);
                     let period = Self::parse_period(&caps);
@@ -1069,9 +1115,14 @@ impl MMLParser {
 
     /// Length operations.
 
-    fn op_length(&mut self, p_length: i32, p_period: i32) {
+    fn op_length(&mut self, p_length: i32, p_period: i32, p_raw: i32) {
         self.static_length = self.calculate_length(p_length, p_period);
         self.is_last_event_length = true;
+        // Report the raw `l` value so hosts can show the current default
+        // length (the parser state itself is shared and tick-based).
+        if p_raw != i32::MIN && p_raw > 0 {
+            self.add_mml_event(mml_event::LENGTH, p_raw, 0, false);
+        }
     }
 
     fn op_tie(&mut self, p_length: i32, p_period: i32) {
@@ -1111,7 +1162,7 @@ impl MMLParser {
                 .borrow();
             (s.min_quant_ratio, s.max_quant_ratio)
         };
-        cpp_err_fail_cond_msg!(
+        cpp_warn_fail_cond_msg!(
             p_value < min || p_value > max,
             "p_value < _settings->min_quant_ratio || p_value > _settings->max_quant_ratio",
             format!(
@@ -1130,7 +1181,7 @@ impl MMLParser {
                 .borrow();
             (s.min_quant_count, s.max_quant_count)
         };
-        cpp_err_fail_cond_msg!(
+        cpp_warn_fail_cond_msg!(
             p_value < min || p_value > max,
             "p_value < _settings->min_quant_count || p_value > _settings->max_quant_count",
             format!(
@@ -1151,7 +1202,7 @@ impl MMLParser {
                 .borrow();
             (s.min_octave, s.max_octave)
         };
-        cpp_err_fail_cond_msg!(
+        cpp_warn_fail_cond_msg!(
             p_value < min || p_value > max,
             "p_value < _settings->min_octave || p_value > _settings->max_octave",
             format!(
@@ -1182,7 +1233,7 @@ impl MMLParser {
             .expect("MMLParser: settings must be set before parsing")
             .borrow()
             .max_volume;
-        cpp_err_fail_cond_msg!(
+        cpp_warn_fail_cond_msg!(
             p_value < 0 || p_value > max,
             "p_value < 0 || p_value > _settings->max_volume",
             format!(
@@ -1199,7 +1250,7 @@ impl MMLParser {
             .expect("MMLParser: settings must be set before parsing")
             .borrow()
             .max_fine_volume;
-        cpp_err_fail_cond_msg!(
+        cpp_warn_fail_cond_msg!(
             p_value < 0 || p_value > max,
             "p_value < 0 || p_value > _settings->max_fine_volume",
             format!(
@@ -1234,7 +1285,7 @@ impl MMLParser {
     }
 
     fn op_repeat_begin(&mut self, p_count: i32) {
-        cpp_err_fail_cond_msg!(
+        cpp_warn_fail_cond_msg!(
             p_count < 1 || p_count > 65535,
             "p_count < 1 || p_count > 65535",
             format!(
@@ -1273,7 +1324,7 @@ impl MMLParser {
         self.events[begin_event].set_jump(Some(last));
 
         if p_count != i32::MIN {
-            cpp_err_fail_cond_msg!(
+            cpp_warn_fail_cond_msg!(
                 p_count < 1 || p_count > 65535,
                 "p_count < 1 || p_count > 65535",
                 format!(

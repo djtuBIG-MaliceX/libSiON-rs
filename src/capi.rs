@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::slice;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::chip::ref_table as chip_ref_table;
 use crate::core::core as sion;
@@ -47,8 +47,23 @@ unsafe impl Send for SionEngineHandle {}
 static MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Process-global error sink that feeds `MESSAGES`.
-static ERROR_SINK: LazyLock<()> =
-    LazyLock::new(|| error::set_error_output(Some(Box::new(push_message))));
+///
+/// libSiON's `ERR_PRINT`/`ERR_FAIL_*` diagnostics are recoverable: the parser
+/// logs them and carries on, and the C++ CLI still plays the song. Hosts like
+/// the mml2vgm IDE use the `ERROR:`/`WARNING:` prefix to decide whether a
+/// compile blocks playback, so engine diagnostics are surfaced as warnings;
+/// only the engine wrapper's own fatal messages (invalid UTF-8, panics) keep
+/// the `ERROR:` prefix.
+fn install_error_sink() {
+    error::set_error_output(Some(Box::new(push_engine_message)));
+}
+
+fn push_engine_message(text: &str) {
+    match text.strip_prefix("ERROR: ") {
+        Some(rest) => push_message(&format!("WARNING: {rest}")),
+        None => push_message(text),
+    }
+}
 
 fn messages() -> MutexGuard<'static, Vec<String>> {
     MESSAGES.lock().unwrap_or_else(|e| e.into_inner())
@@ -73,7 +88,9 @@ fn push_message(text: &str) {
 /// Per-thread SiON setup. Reference tables and the parser arena are
 /// thread-local, so every thread that touches an engine initializes its own.
 fn ensure_initialized() {
-    LazyLock::force(&ERROR_SINK);
+    // The sink is process-global; (re)install it because embedders and tests
+    // may have replaced it. Each C API call comes from the caller thread.
+    install_error_sink();
     sion::initialize();
 }
 
@@ -129,6 +146,28 @@ pub struct SionTrackInfo {
     pub expression: i32,
     pub src_pos: i32,
     pub is_finished: i32,
+    /// `v` command value (0..32, after the velocity shift).
+    pub volume: i32,
+    /// `@v` master volume (0..128).
+    pub master_volume: i32,
+    /// `k` detune (-8192..8191, 64 = one semitone).
+    pub detune: i32,
+    /// `kt` key transpose in semitones (-128..127).
+    pub note_shift: i32,
+    /// `q` quantize value (0..8).
+    pub quantize: i32,
+    /// `p`-derived pan (-64..64; -64 = left, 0 = center, 64 = right).
+    pub pan: i32,
+    /// Last `l` command value (1..1920).
+    pub length: i32,
+    /// Remaining ticks of the current key-on window (resets on each note).
+    pub key_on_counter: i32,
+    /// Monotonic key-on count (slurs/portamento do not increment).
+    pub key_on_sequence: i32,
+    /// UTF-16 offset of the current token inside its macro definition, or -1.
+    pub src_pos2: i32,
+    /// 1 when pan came from `@p` (fine), 0 when from `p`.
+    pub pan_is_fine: i32,
 }
 
 /// Idempotent global setup (ref tables + message sink).
@@ -463,6 +502,17 @@ pub extern "C" fn sion_engine_track_info(
             expression: track.get_expression(),
             src_pos: track.get_executor().get_last_src_pos(),
             is_finished: if track.is_finished() { 1 } else { 0 },
+            volume: track.get_velocity() >> track.get_velocity_shift(),
+            master_volume: track.get_master_volume(),
+            detune: track.get_pitch_shift(),
+            note_shift: track.get_note_shift(),
+            quantize: (track.get_quantize_ratio() * 8.0).round() as i32,
+            pan: track.get_pan(),
+            length: track.get_default_length(),
+            key_on_counter: track.get_key_on_counter(),
+            key_on_sequence: track.get_key_on_sequence(),
+            src_pos2: track.get_executor().get_last_src_pos2(),
+            pan_is_fine: if track.is_pan_fine() { 1 } else { 0 },
         },
         Err(_) => return 0,
     };
@@ -470,6 +520,28 @@ pub extern "C" fn sion_engine_track_info(
         *out = info;
     }
     1
+}
+
+/// Mutes or unmutes one live track by its stable track id. Returns 1 when the
+/// track was found. The host computes solo (mute everyone else) itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn sion_engine_set_track_mute(
+    handle: *mut SionEngineHandle,
+    track_id: i32,
+    mute: i32,
+) -> i32 {
+    let Some(engine) = lock_engine(handle) else {
+        return 0;
+    };
+    for track in engine.driver.music_tracks() {
+        if let Ok(mut track) = track.try_borrow_mut() {
+            if track.get_track_id() == track_id {
+                track.set_mute(mute != 0);
+                return 1;
+            }
+        }
+    }
+    0
 }
 
 /// Registers a decoded sample under its SiON MML wave ID. `samples` is
@@ -530,6 +602,7 @@ mod tests {
 
     #[test]
     fn engine_compiles_and_renders() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
         ensure_initialized();
         let handle = sion_engine_create(2048, 2, 44100);
         assert!(!handle.is_null());
@@ -556,6 +629,7 @@ mod tests {
 
     #[test]
     fn track_info_reports_macro_call_site() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
         ensure_initialized();
         let handle = sion_engine_create(2048, 2, 44100);
         let mml = "#A=cdef;%6,0 @4 v15 q0 l8 A;";
@@ -578,6 +652,17 @@ mod tests {
             expression: 0,
             src_pos: -1,
             is_finished: 0,
+            volume: 0,
+            master_volume: 0,
+            detune: 0,
+            note_shift: 0,
+            quantize: 0,
+            pan: 0,
+            length: 0,
+            key_on_counter: 0,
+            key_on_sequence: 0,
+            src_pos2: -1,
+            pan_is_fine: 0,
         };
         let mut found = -1;
         for _ in 0..32 {
@@ -598,7 +683,105 @@ mod tests {
     }
 
     #[test]
+    fn track_info_reports_mml_channel_parameters() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
+        ensure_initialized();
+        let handle = sion_engine_create(2048, 2, 44100);
+        // v12, q4, l8, k-128, kt7, p2 are all channel settings.
+        let mml = "%6 @2 v12 q4 l8 k-128 kt7 p2 c;";
+        assert_eq!(
+            sion_engine_compile(handle, mml.as_ptr(), mml.len()),
+            1,
+            "messages: {:?}",
+            *messages()
+        );
+        assert_eq!(sion_engine_play(handle), 1);
+        let mut buf = vec![0.0f32; 2048 * 2];
+        let mut info = SionTrackInfo {
+            track_id: 0,
+            track_number: 0,
+            channel_number: 0,
+            module_type: 0,
+            program_number: 0,
+            note: 0,
+            velocity: 0,
+            expression: 0,
+            src_pos: -1,
+            is_finished: 0,
+            volume: 0,
+            master_volume: 0,
+            detune: 0,
+            note_shift: 0,
+            quantize: 0,
+            pan: 0,
+            length: 0,
+            key_on_counter: 0,
+            key_on_sequence: 0,
+            src_pos2: -1,
+            pan_is_fine: 0,
+        };
+        for _ in 0..8 {
+            sion_engine_render(handle, buf.as_mut_ptr(), 2048);
+        }
+        assert_eq!(sion_engine_track_count(handle), 1);
+        assert_eq!(sion_engine_track_info(handle, 0, &mut info), 1);
+        assert_eq!(info.volume, 12, "v12");
+        assert_eq!(info.master_volume, 64, "@v default");
+        assert_eq!(info.detune, -128, "k-128");
+        assert_eq!(info.note_shift, 7, "kt7");
+        assert_eq!(info.quantize, 4, "q4");
+        assert_eq!(info.pan, -32, "p2 -> (2-4)*16");
+        assert_eq!(info.length, 8, "l8");
+        assert!(info.expression >= 0 && info.expression <= 128);
+        sion_engine_destroy(handle);
+    }
+
+    #[test]
+    fn recoverable_engine_diagnostics_are_warnings() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
+        ensure_initialized();
+        let handle = sion_engine_create(2048, 2, 44100);
+        // '/' is not an MML event: libSiON logs it and keeps parsing, so the
+        // compile must succeed and expose a WARNING (the mml2vgm IDE blocks
+        // playback on ERROR lines).
+        let mml = "%0 @4 / c;";
+        let ok = sion_engine_compile(handle, mml.as_ptr(), mml.len());
+        assert_eq!(
+            ok,
+            1,
+            "recoverable diagnostics must not fail compilation: {:?}",
+            *messages()
+        );
+        {
+            let list = messages();
+            assert!(
+                list.iter().any(|m| m.starts_with("WARNING:")
+                    && m.contains("Unknown standard event")),
+                "expected a warning, got {:?}",
+                *list
+            );
+            assert!(
+                !list.iter().any(|m| m.starts_with("ERROR:")),
+                "engine diagnostics must not be errors: {:?}",
+                *list
+            );
+        }
+        assert_eq!(sion_engine_play(handle), 1);
+        let mut buf = vec![0.0f32; 2048 * 2];
+        let mut peak = 0.0f32;
+        for _ in 0..8 {
+            sion_engine_render(handle, buf.as_mut_ptr(), 2048);
+            for v in &buf {
+                peak = peak.max(v.abs());
+            }
+        }
+        assert!(peak > 0.001, "expected playback after warnings, peak={peak}");
+        sion_engine_destroy(handle);
+    }
+
+    #[test]
     fn pcm_wave_plays_registered_sample() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
         ensure_initialized();
         let handle = sion_engine_create(2048, 2, 44100);
 
@@ -644,6 +827,7 @@ mod tests {
 
     #[test]
     fn sampler_wave_plays_registered_sample() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
         ensure_initialized();
         let handle = sion_engine_create(2048, 2, 44100);
 
@@ -690,6 +874,7 @@ mod tests {
 
     #[test]
     fn repeat_count_tracks_dollar_passes() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
         ensure_initialized();
         let handle = sion_engine_create(2048, 2, 44100);
         // One 8th-note loop that wraps every ~0.5s.

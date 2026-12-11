@@ -48,6 +48,7 @@ use crate::chip::sound_chip::SiopmSoundChip;
 use crate::chip::wave::pcm_table::SiopmWavePcmTable;
 use crate::err_fail_cond_msg;
 use crate::err_fail_cond_v_msg;
+use crate::warn_fail_cond_v_msg;
 use crate::sequencer::base::mml_data::TCommandMode;
 use crate::utils::string::{is_valid_float, itos, to_float, to_int};
 use crate::utils::translator_util::TranslatorUtil;
@@ -125,6 +126,8 @@ pub struct SiMMLSequencer {
     #[allow(dead_code)] // filled by the ctor, consumed by macro expansion
     // (wave-7c C2, cpp 476-530).
     macro_strings: Vec<String>,
+    /// Original MML offsets (UTF-16) for each byte of the stored macro body.
+    macro_origins: Vec<Vec<i32>>,
     #[allow(dead_code)] // consumed by macro expansion (wave-7c C2).
     macro_expand_dynamic: bool,
     internal_table_index: i32,
@@ -201,6 +204,7 @@ impl SiMMLSequencer {
             dummy_process: false,
             bpm_change_enabled: false,
             macro_strings: vec![String::new(); MACRO_SIZE],
+            macro_origins: vec![Vec::new(); MACRO_SIZE],
             macro_expand_dynamic: false,
             internal_table_index: 0,
             callback_event_note_on: None,
@@ -632,18 +636,25 @@ impl SiMMLSequencer {
         expanded_macro
     }
 
-    /// `_expand_macro` with a byte-aligned source map. Every byte produced by
-    /// a macro expansion maps to the macro's invocation site, so one macro
-    /// used by several channels highlights the line each channel invoked it
-    /// from (nested invocations map to the outermost site).
-    pub fn expand_macro_mapped(&mut self, p_text: &str, p_origin: &[u32]) -> (String, Vec<u32>) {
+    /// `_expand_macro` with byte-aligned source maps.
+    ///
+    /// The primary map points every expanded byte at the macro invocation
+    /// site (channel line). The secondary map points it at the same token
+    /// inside the macro definition, so the trace can highlight both the
+    /// channel's call site and the note actually playing inside the macro.
+    pub fn expand_macro_mapped(
+        &mut self,
+        p_text: &str,
+        p_origin: &[u32],
+    ) -> (String, Vec<u32>, Vec<i32>) {
         static RE_MACRO: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"([A-Z])(\(([\-\d]+)\))?").expect("valid regex"));
 
         let mut text = p_text.to_string();
         let mut origin: Vec<u32> = p_origin.to_vec();
+        let mut origin2: Vec<i32> = vec![-1; p_text.len()];
         if text.is_empty() {
-            return (text, origin);
+            return (text, origin, origin2);
         }
 
         type MacroMatch = (usize, usize, u8, Option<String>, Option<String>);
@@ -674,26 +685,35 @@ impl SiMMLSequencer {
             let site = origin.get(start).copied().unwrap_or(0);
 
             let mut replacement = String::new();
+            let mut repl_origins: Vec<i32> = Vec::new();
             if !self.macro_strings[index].is_empty() {
-                replacement = if self.macro_expand_dynamic {
-                    let body = self.macro_strings[index].clone();
-                    self.expand_macro_body_mapped(&body, 1u32 << index)
+                let body = self.macro_strings[index].clone();
+                if self.macro_expand_dynamic {
+                    let body_origins = self.macro_origins[index].clone();
+                    let (expanded, expanded_origins) =
+                        self.expand_macro_with_origins(&body, &body_origins, 1u32 << index);
+                    replacement = expanded;
+                    repl_origins = expanded_origins;
                 } else {
-                    self.macro_strings[index].clone()
-                };
+                    replacement = body;
+                    repl_origins = self.macro_origins[index].clone();
+                }
 
                 if shift_group.is_some() {
                     let note_shift = shift_value.map_or(0, |v| to_int(&v) as i32);
-                    replacement = format!(
-                        "!@ns{}{}!@ns{}",
-                        itos(note_shift as i64),
-                        replacement,
-                        itos(-(note_shift as i64))
-                    );
+                    let prefix = format!("!@ns{}", itos(note_shift as i64));
+                    let suffix = format!("!@ns{}", itos(-(note_shift as i64)));
+                    let mut wrapped = vec![-1i32; prefix.len()];
+                    wrapped.extend_from_slice(&repl_origins);
+                    wrapped.extend(std::iter::repeat(-1).take(suffix.len()));
+                    replacement = format!("{}{}{}", prefix, replacement, suffix);
+                    repl_origins = wrapped;
                 }
             }
+            repl_origins.resize(replacement.len(), -1);
 
             text = format!("{}{}{}", &text[..start], replacement, &text[end..]);
+
             let mut new_origin = Vec::with_capacity(origin.len() + replacement.len());
             new_origin.extend_from_slice(&origin[..start]);
             new_origin.extend(std::iter::repeat(site).take(replacement.len()));
@@ -701,15 +721,33 @@ impl SiMMLSequencer {
                 new_origin.extend_from_slice(&origin[end..]);
             }
             origin = new_origin;
+
+            let mut new_origin2 = Vec::with_capacity(origin2.len() + replacement.len());
+            new_origin2.extend_from_slice(&origin2[..start]);
+            new_origin2.extend_from_slice(&repl_origins);
+            if end <= origin2.len() {
+                new_origin2.extend_from_slice(&origin2[end..]);
+            }
+            origin2 = new_origin2;
         }
 
-        (text, origin)
+        (text, origin, origin2)
     }
 
-    /// Dynamic macro body expansion with the circular-reference guard.
-    fn expand_macro_body_mapped(&mut self, p_body: &str, p_flags: u32) -> String {
+    /// Expands macro letters in a macro body, carrying the *definition*
+    /// offsets of every produced byte (`-1` for inserted shift wrappers).
+    fn expand_macro_with_origins(
+        &mut self,
+        p_body: &str,
+        p_body_origins: &[i32],
+        p_flags: u32,
+    ) -> (String, Vec<i32>) {
         static RE_MACRO: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"([A-Z])(\(([\-\d]+)\))?").expect("valid regex"));
+
+        let mut text = p_body.to_string();
+        let mut origins: Vec<i32> = p_body_origins.to_vec();
+        origins.resize(p_body.len(), -1);
 
         type MacroMatch = (usize, usize, u8, Option<String>, Option<String>);
         let owned: Vec<MacroMatch> = RE_MACRO
@@ -731,7 +769,6 @@ impl SiMMLSequencer {
             })
             .collect();
 
-        let mut text = p_body.to_string();
         for (start, end, letter, shift_group, shift_value) in owned.into_iter().rev() {
             let index = (letter - b'A') as usize;
             let flag = 1u32 << index;
@@ -743,26 +780,47 @@ impl SiMMLSequencer {
                     ),
                     false,
                 );
-                return p_body.to_string();
+                return (text, origins);
             }
 
             let mut replacement = String::new();
+            let mut repl_origins: Vec<i32> = Vec::new();
             if !self.macro_strings[index].is_empty() {
                 let body = self.macro_strings[index].clone();
-                replacement = self.expand_macro_body_mapped(&body, p_flags | flag);
+                if self.macro_expand_dynamic {
+                    let body_origins = self.macro_origins[index].clone();
+                    let (expanded, expanded_origins) =
+                        self.expand_macro_with_origins(&body, &body_origins, p_flags | flag);
+                    replacement = expanded;
+                    repl_origins = expanded_origins;
+                } else {
+                    replacement = body;
+                    repl_origins = self.macro_origins[index].clone();
+                }
                 if shift_group.is_some() {
                     let note_shift = shift_value.map_or(0, |v| to_int(&v) as i32);
-                    replacement = format!(
-                        "!@ns{}{}!@ns{}",
-                        itos(note_shift as i64),
-                        replacement,
-                        itos(-(note_shift as i64))
-                    );
+                    let prefix = format!("!@ns{}", itos(note_shift as i64));
+                    let suffix = format!("!@ns{}", itos(-(note_shift as i64)));
+                    let mut wrapped = vec![-1i32; prefix.len()];
+                    wrapped.extend_from_slice(&repl_origins);
+                    wrapped.extend(std::iter::repeat(-1).take(suffix.len()));
+                    replacement = format!("{}{}{}", prefix, replacement, suffix);
+                    repl_origins = wrapped;
                 }
             }
+            repl_origins.resize(replacement.len(), -1);
+
             text = format!("{}{}{}", &text[..start], replacement, &text[end..]);
+            let mut new_origins = Vec::with_capacity(origins.len() + replacement.len());
+            new_origins.extend_from_slice(&origins[..start]);
+            new_origins.extend_from_slice(&repl_origins);
+            if end <= origins.len() {
+                new_origins.extend_from_slice(&origins[end..]);
+            }
+            origins = new_origins;
         }
-        text
+
+        (text, origins)
     }
 
     /// C++ `_reset_parser_parameters()`.
@@ -784,6 +842,9 @@ impl SiMMLSequencer {
 
         for slot in self.macro_strings.iter_mut() {
             *slot = String::new();
+        }
+        for slot in self.macro_origins.iter_mut() {
+            slot.clear();
         }
     }
 
@@ -1221,7 +1282,7 @@ impl SiMMLSequencer {
 
         // Tables.
         if p_command == "#TABLE" {
-            err_fail_cond_v_msg!(
+            warn_fail_cond_v_msg!(
                 !(0..=254).contains(&number),
                 "(number < 0 || number > 254)",
                 true,
@@ -1254,7 +1315,7 @@ impl SiMMLSequencer {
             return true;
         }
         if p_command == "#WAV" {
-            err_fail_cond_v_msg!(
+            warn_fail_cond_v_msg!(
                 !(0..=255).contains(&number),
                 "(number < 0 || number > 255)",
                 true,
@@ -1274,7 +1335,7 @@ impl SiMMLSequencer {
             return true;
         }
         if p_command == "#WAVB" {
-            err_fail_cond_v_msg!(
+            warn_fail_cond_v_msg!(
                 !(0..=255).contains(&number),
                 "(number < 0 || number > 255)",
                 true,
@@ -1296,7 +1357,7 @@ impl SiMMLSequencer {
 
         // PCM voices.
         if p_command == "#SAMPLER" {
-            err_fail_cond_v_msg!(
+            warn_fail_cond_v_msg!(
                 !(0..=255).contains(&number),
                 "(number < 0 || number > 255)",
                 true,
@@ -1312,7 +1373,7 @@ impl SiMMLSequencer {
             return true;
         }
         if p_command == "#PCMWAVE" {
-            err_fail_cond_v_msg!(
+            warn_fail_cond_v_msg!(
                 !(0..=255).contains(&number),
                 "(number < 0 || number > 255)",
                 true,
@@ -1328,7 +1389,7 @@ impl SiMMLSequencer {
             return true;
         }
         if p_command == "#PCMVOICE" {
-            err_fail_cond_v_msg!(
+            warn_fail_cond_v_msg!(
                 !(0..=255).contains(&number),
                 "(number < 0 || number > 255)",
                 true,
@@ -1587,6 +1648,15 @@ impl SiMMLSequencer {
     }
 
     /// C++ `_on_mml_quant_ratio(MMLEvent *)`.
+    /// `l` command reporting (raw 1..1920), consumed by the C API.
+    pub fn on_mml_length(&mut self, p_event: MmlEventRef) -> Option<MmlEventRef> {
+        let parser = mml_parser::instance();
+        let data = parser.borrow().events[p_event].get_data();
+        let track = self.current_track_ref();
+        track.borrow_mut().set_default_length(data);
+        parser.borrow().events[p_event].get_next()
+    }
+
     pub fn on_mml_quant_ratio(&mut self, p_event: MmlEventRef) -> Option<MmlEventRef> {
         let parser = mml_parser::instance();
         let data = parser.borrow().events[p_event].get_data();
@@ -2234,6 +2304,7 @@ impl SiMMLSequencer {
         } else {
             (data << 4) - 64
         };
+        track.borrow_mut().set_pan_fine(false);
         let channel = track
             .borrow()
             .get_channel()
@@ -2253,6 +2324,7 @@ impl SiMMLSequencer {
             return parser.borrow().events[p_event].get_next(); // Check the mask.
         }
 
+        track.borrow_mut().set_pan_fine(true);
         let channel = track
             .borrow()
             .get_channel()
@@ -2817,6 +2889,11 @@ impl SiMMLSequencer {
             false,
         );
         self.base.set_mml_event_listener(
+            mml_event::LENGTH,
+            Self::custom(Self::on_mml_length),
+            false,
+        );
+        self.base.set_mml_event_listener(
             mml_event::QUANT_RATIO,
             Self::custom(Self::on_mml_quant_ratio),
             false,
@@ -3221,14 +3298,16 @@ impl MMLSequencerTrait for SiMMLSequencer {
         // Expand macros, carrying the source map through every splice.
         let mut expanded_mml = String::new();
         let mut expanded_origin: Vec<u32> = Vec::new();
+        let mut expanded_origin2: Vec<i32> = Vec::new();
 
         for res in owned {
             // Normal sequence.
             if res.g1.is_empty() {
-                let (text, map) =
+                let (text, map, map2) =
                     self.expand_macro_mapped(&res.g4, &mml_origin[res.g4_start..res.g4_end]);
                 expanded_mml.push_str(&text);
                 expanded_origin.extend_from_slice(&map);
+                expanded_origin2.extend_from_slice(&map2);
                 expanded_mml.push(';');
                 expanded_origin.push(
                     mml_origin
@@ -3236,6 +3315,7 @@ impl MMLSequencerTrait for SiMMLSequencer {
                         .copied()
                         .unwrap_or(original_len_utf16),
                 );
+                expanded_origin2.push(-1);
                 continue;
             }
 
@@ -3250,6 +3330,8 @@ impl MMLSequencerTrait for SiMMLSequencer {
                     expanded_mml.push_str(&mml[res.full_start..res.full_end]);
                     expanded_origin
                         .extend_from_slice(&mml_origin[res.full_start..res.full_end]);
+                    expanded_origin2
+                        .extend(std::iter::repeat(-1).take(res.full_end - res.full_start));
                 }
                 continue;
             }
@@ -3281,17 +3363,32 @@ impl MMLSequencerTrait for SiMMLSequencer {
                     }
                 }
 
-                let value = if self.macro_expand_dynamic {
-                    res.g4.clone()
+                let (value, value_origins) = if self.macro_expand_dynamic {
+                    (
+                        res.g4.clone(),
+                        mml_origin[res.g4_start..res.g4_end]
+                            .iter()
+                            .map(|&o| o as i32)
+                            .collect::<Vec<i32>>(),
+                    )
                 } else {
-                    self.expand_macro(res.g4.clone(), 0)
+                    self.expand_macro_with_origins(
+                        &res.g4,
+                        &mml_origin[res.g4_start..res.g4_end]
+                            .iter()
+                            .map(|&o| o as i32)
+                            .collect::<Vec<i32>>(),
+                        0,
+                    )
                 };
 
                 for k in start_id..=end_id {
                     if concat {
                         self.macro_strings[k] += &value;
+                        self.macro_origins[k].extend_from_slice(&value_origins);
                     } else {
                         self.macro_strings[k] = value.clone();
+                        self.macro_origins[k] = value_origins.clone();
                     }
                 }
             }
@@ -3351,11 +3448,25 @@ impl MMLSequencerTrait for SiMMLSequencer {
             new_origin.extend(std::iter::repeat(origin).take(replacement.len()));
             new_origin.extend_from_slice(&suffix_origin);
 
+            let suffix_origin2: Vec<i32> = if end + 1 <= expanded_origin2.len() {
+                expanded_origin2[end + 1..].to_vec()
+            } else {
+                Vec::new()
+            };
+            let origin2 = expanded_origin2.get(start).copied().unwrap_or(-1);
+            let mut new_origin2 =
+                Vec::with_capacity(expanded_origin2.len() + replacement.len());
+            new_origin2.extend_from_slice(&expanded_origin2[..start]);
+            new_origin2.extend(std::iter::repeat(origin2).take(replacement.len()));
+            new_origin2.extend_from_slice(&suffix_origin2);
+
             expanded_mml = new_text;
             expanded_origin = new_origin;
+            expanded_origin2 = new_origin2;
         }
 
         self.base.pending_src_map = expanded_origin;
+        self.base.pending_src_map2 = expanded_origin2;
         expanded_mml
     }
 
@@ -3787,6 +3898,13 @@ mod tests {
         assert_eq!(map[3], first + 1);
         assert_eq!(map[4], first + 1);
         assert_eq!(map[5], first + 1);
+
+        // Secondary map points at the notes inside the macro definition,
+        // even when the same macro is invoked from several sites.
+        let def = mml.find("cde").unwrap() as i32;
+        let map2 = seq.base.pending_src_map2.clone();
+        assert_eq!(map2.len(), out.len());
+        assert_eq!(map2, vec![def, def + 1, def + 2, def, def + 1, def + 2, -1]);
     }
 
     #[test]

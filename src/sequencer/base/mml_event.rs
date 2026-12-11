@@ -18,8 +18,9 @@ pub const NO_OP: i32 = 0;
 pub const PROCESS: i32 = 1;
 pub const REST: i32 = 2;
 pub const NOTE: i32 = 3;
-// The following 4 are not implemented in the original code:
-// LENGTH = 4, TEI = 5, OCTAVE = 6, OCTAVE_SHIFT = 7.
+// TEI/OCTAVE/OCTAVE_SHIFT are not implemented in the original code. LENGTH
+// is emitted by the parser only for host reporting (value of `l`).
+pub const LENGTH: i32 = 4;
 pub const KEY_ON_DELAY: i32 = 8;
 pub const QUANT_RATIO: i32 = 9;
 pub const QUANT_COUNT: i32 = 10;
@@ -68,6 +69,8 @@ pub struct MMLEvent {
     /// UTF-16 offset in the original MML source this event came from
     /// (macro expansions point at the invocation site), or -1.
     src_pos: i32,
+    /// UTF-16 offset of the same token inside its macro definition, or -1.
+    src_pos2: i32,
 }
 
 impl MMLEvent {
@@ -98,6 +101,14 @@ impl MMLEvent {
         self.src_pos = p_value;
     }
 
+    /// UTF-16 offset inside the macro definition (host trace highlight).
+    pub fn get_src_pos2(&self) -> i32 {
+        self.src_pos2
+    }
+    pub fn set_src_pos2(&mut self, p_value: i32) {
+        self.src_pos2 = p_value;
+    }
+
     pub fn get_next(&self) -> Option<MmlEventRef> {
         self.next
     }
@@ -118,6 +129,7 @@ impl MMLEvent {
 
         self.next = None;
         self.jump = None;
+        self.src_pos2 = -1;
         self.src_pos = -1;
     }
 
@@ -283,6 +295,7 @@ impl MMLEvent {
             next: None,
             jump: None,
             src_pos: -1,
+            src_pos2: -1,
         };
         if p_id > 1 {
             e.initialize(p_id, p_data, p_length);

@@ -197,6 +197,10 @@ pub struct SiMMLTrack {
     note_shift: i32,
     quantize_ratio: f64,
     quantize_count: i32,
+    /// Value of the last `l` command (1..1920), for host reporting.
+    default_length: i32,
+    /// True when pan was set with `@p` (fine pan, -64..64) rather than `p`.
+    pan_fine: bool,
 
     // Settings; index 1 = note_on, 0 = note_off (C++ `[2]` arrays).
     setting_process_mode: [i32; 2],
@@ -257,6 +261,7 @@ pub struct SiMMLTrack {
 
     // Playback.
     key_on_counter: i32,
+    key_on_sequence: i32,
     key_on_length: i32,
     key_on_delay: i32,
     flag_no_key_on: bool,
@@ -437,6 +442,23 @@ impl SiMMLTrack {
     }
     pub fn get_quantize_count(&self) -> i32 {
         self.quantize_count
+    }
+    /// Value of the last `l` command (1..1920).
+    pub fn get_default_length(&self) -> i32 {
+        self.default_length
+    }
+    pub fn set_default_length(&mut self, p_value: i32) {
+        self.default_length = p_value;
+    }
+
+    /// Remaining ticks of the current key-on window (resets on each note).
+    pub fn get_key_on_counter(&self) -> i32 {
+        self.key_on_counter
+    }
+
+    /// Monotonic count of real key-ons (slurs/portamento do not increment).
+    pub fn get_key_on_sequence(&self) -> i32 {
+        self.key_on_sequence
     }
     pub fn set_quantize_count(&mut self, p_value: i32) {
         self.quantize_count = p_value;
@@ -664,6 +686,12 @@ impl SiMMLTrack {
     }
     pub fn get_pan(&self) -> i32 {
         self.chan().borrow().get_pan()
+    }
+    pub fn is_pan_fine(&self) -> bool {
+        self.pan_fine
+    }
+    pub fn set_pan_fine(&mut self, p_value: bool) {
+        self.pan_fine = p_value;
     }
     pub fn set_pan(&mut self, p_value: i32) {
         self.chan().borrow_mut().set_pan(p_value);
@@ -1288,6 +1316,7 @@ impl SiMMLTrack {
 
             self.update_process(1);
             self.chan().borrow_mut().note_on();
+            self.key_on_sequence = self.key_on_sequence.wrapping_add(1);
         }
 
         self.flag_no_key_on = false;
@@ -1507,10 +1536,13 @@ impl SiMMLTrack {
         self.pitch_shift = 0;
         self.quantize_ratio = 1.0;
         self.quantize_count = 0;
+        self.default_length = 4;
+        self.pan_fine = false;
 
         self.event_mask = NO_MASK;
 
         self.key_on_counter = 0;
+        self.key_on_sequence = 0;
         self.key_on_length = 0;
         self.key_on_delay = 0;
         self.flag_no_key_on = false;
@@ -1640,6 +1672,8 @@ impl SiMMLTrack {
             note: 0,
             note_shift: 0,
             quantize_ratio: 0.0,
+            pan_fine: false,
+            default_length: 4,
             quantize_count: 0,
 
             setting_process_mode: [PROCESS_NORMAL; 2],
@@ -1695,6 +1729,7 @@ impl SiMMLTrack {
             event_trigger_type_on: NO_EVENTS,
             event_trigger_type_off: NO_EVENTS,
 
+            key_on_sequence: 0,
             key_on_counter: 0,
             key_on_length: 0,
             key_on_delay: 0,

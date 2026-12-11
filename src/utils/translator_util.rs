@@ -359,7 +359,7 @@ impl TranslatorUtil {
     // WARN: Max value must be a bitmask, e.g. 0xFF. In other words, it's power-of-2 minus 1 (1, 3, 7, 15, 31, 63, 127, 255, 511).
     fn sanitize_param_loop(p_value: i32, p_min: i32, p_max: i32, p_label: &str) -> i32 {
         if p_value < p_min || p_value > p_max {
-            crate::err_print!(
+            crate::warn_print!(
                 "Translator: Parameter '{}' value ({}) is outside of valid range ({} : {}). Value will be looped.",
                 p_label,
                 p_value,
@@ -379,7 +379,7 @@ impl TranslatorUtil {
 
     fn sanitize_param_clamp(p_value: i32, p_min: i32, p_max: i32, p_label: &str) -> i32 {
         if p_value < p_min || p_value > p_max {
-            crate::err_print!(
+            crate::warn_print!(
                 "Translator: Parameter '{}' value ({}) is outside of valid range ({} : {}). Value will be clamped.",
                 p_label,
                 p_value,
@@ -919,7 +919,7 @@ impl TranslatorUtil {
 
         // Can't use _sanitize_param_loop here because 2 is not a valid number for the max value. So hack something ad-hoc together instead.
         if p_data[0] < 0 || p_data[0] > 2 {
-            crate::err_print!(
+            crate::warn_print!(
                 "Translator: Parameter 'CN' value ({}) is outside of valid range ({} : {}).",
                 p_data[0],
                 0,

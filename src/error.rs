@@ -21,6 +21,12 @@ type ErrorOutput = Box<dyn Fn(&str) + Send + Sync>;
 
 static ERROR_SINK: OnceLock<Mutex<Option<ErrorOutput>>> = OnceLock::new();
 
+/// Serialises tests that install a process-wide error sink (the sink is global,
+/// so a test that restores it to `None` must not overlap another one).
+#[cfg(test)]
+pub static SINK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+
 fn sink_mutex() -> &'static Mutex<Option<ErrorOutput>> {
     ERROR_SINK.get_or_init(|| Mutex::new(None))
 }
@@ -171,6 +177,24 @@ macro_rules! err_fail_cond_v_msg {
                     $msg, $cond_text, $val
                 ),
                 false,
+            );
+            return $val;
+        }
+    };
+}
+
+/// Recoverable out-of-range variant of `err_fail_cond_v_msg!`: reports a
+/// `WARNING:` line (same body text) and bails out of the current command.
+#[macro_export]
+macro_rules! warn_fail_cond_v_msg {
+    ($cond:expr, $cond_text:expr, $val:expr, $msg:expr) => {
+        if $cond {
+            $crate::error::err_print_body(
+                &format!(
+                    "{}\nCondition \"{}\" is true. Returning: {}",
+                    $msg, $cond_text, $val
+                ),
+                true,
             );
             return $val;
         }
