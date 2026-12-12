@@ -1557,9 +1557,11 @@ impl SiMMLSequencer {
         let track = self.current_track_ref();
         let chip = self.chip.clone();
         let mut chip = chip.borrow_mut();
-        track
-            .borrow_mut()
-            .handle_note_event(data, sample_count, &mut *chip);
+        {
+            let mut track = track.borrow_mut();
+            track.record_note_length(length);
+            track.handle_note_event(data, sample_count, &mut *chip);
+        }
         self.base.current_publish_processing_event(p_event)
     }
 
@@ -1576,9 +1578,11 @@ impl SiMMLSequencer {
         let track = self.current_track_ref();
         let chip = self.chip.clone();
         let mut chip = chip.borrow_mut();
-        track
-            .borrow_mut()
-            .set_note_immediately(data, sample_count, false, &mut *chip);
+        {
+            let mut track = track.borrow_mut();
+            track.record_note_length(length);
+            track.set_note_immediately(data, sample_count, false, &mut *chip);
+        }
         self.base.current_publish_processing_event(p_event)
     }
 
@@ -3150,6 +3154,11 @@ impl SiMMLSequencer {
     }
 
     /// C++ `_reset_parser_settings()`.
+    /// Resolution of note lengths (resolution/4 is one beat).
+    pub fn get_resolution(&self) -> i32 {
+        self.base.get_parser_settings().borrow().resolution
+    }
+
     pub fn reset_parser_settings(&mut self) {
         let settings = self.base.get_parser_settings();
 

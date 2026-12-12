@@ -264,6 +264,9 @@ pub struct SiMMLTrack {
     key_on_sequence: i32,
     note_on_sequence: i32,
     key_on_length: i32,
+    /// Tick length of the note currently sounding (ties already merged by the
+    /// parser into the note event).
+    note_length_ticks: i32,
     key_on_delay: i32,
     flag_no_key_on: bool,
 }
@@ -450,6 +453,11 @@ impl SiMMLTrack {
     }
     pub fn set_default_length(&mut self, p_value: i32) {
         self.default_length = p_value;
+    }
+
+    /// Tick length of the note currently sounding (0 when unknown).
+    pub fn get_note_length_ticks(&self) -> i32 {
+        self.note_length_ticks
     }
 
     /// Remaining ticks of the current key-on window (resets on each note).
@@ -990,6 +998,14 @@ impl SiMMLTrack {
 
     pub fn handle_rest_event(&mut self) {
         self.flag_no_key_on = false;
+    }
+
+    /// Records the tick length of the note about to start for the part
+    /// counter. Lengths are event ticks, not samples.
+    pub fn record_note_length(&mut self, p_length: i32) {
+        if p_length > 0 {
+            self.note_length_ticks = p_length;
+        }
     }
 
     pub fn handle_note_event(&mut self, p_note: i32, p_length: i32, ctx: &mut dyn ChipContext) {
@@ -1556,6 +1572,7 @@ impl SiMMLTrack {
         self.key_on_sequence = 0;
         self.note_on_sequence = 0;
         self.key_on_length = 0;
+        self.note_length_ticks = 0;
         self.key_on_delay = 0;
         self.flag_no_key_on = false;
 
@@ -1745,6 +1762,7 @@ impl SiMMLTrack {
             key_on_sequence: 0,
             key_on_counter: 0,
             key_on_length: 0,
+            note_length_ticks: 0,
             key_on_delay: 0,
             flag_no_key_on: false,
         }

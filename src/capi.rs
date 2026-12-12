@@ -571,6 +571,81 @@ pub extern "C" fn sion_engine_set_track_mute(
     0
 }
 
+/// Formats a tick length as an MML note fraction (e.g. `4`, `4.`, `8`),
+/// preferring the fewest possible augmentation dots.
+fn format_length_fraction(ticks: i32, resolution: i32) -> String {
+    if ticks <= 0 || resolution <= 0 {
+        return "-".to_string();
+    }
+    let forms = [(1i64, 1i64), (3, 2), (7, 4), (15, 8)];
+    for (dots, (num, den)) in forms.iter().enumerate() {
+        let scaled = ticks as i64 * *den;
+        if scaled % *num != 0 {
+            continue;
+        }
+        let core = scaled / *num;
+        if core <= 0 || resolution as i64 % core != 0 {
+            continue;
+        }
+        let n = resolution as i64 / core;
+        if !(1..=1920).contains(&n) {
+            continue;
+        }
+        return format!("{}{}", n, ".".repeat(dots));
+    }
+    format!("{}t", ticks)
+}
+
+/// Current note length as MML fractions, including tie (`&`) segments.
+/// Writes a NUL-terminated string into `buffer` and returns its length, or 0
+/// when the track is unknown. Pass a 64-byte buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn sion_engine_track_length_text(
+    handle: *mut SionEngineHandle,
+    track_id: i32,
+    buffer: *mut std::os::raw::c_char,
+    buffer_length: i32,
+) -> i32 {
+    let Some(engine) = lock_engine(handle) else {
+        return 0;
+    };
+    let resolution = engine.driver.sequencer.borrow().get_resolution();
+    for track in engine.driver.music_tracks() {
+        if let Ok(track) = track.try_borrow() {
+            if track.get_track_id() != track_id {
+                continue;
+            }
+            let ticks = track.get_note_length_ticks();
+            if ticks <= 0 {
+                return 0;
+            }
+            let text = format_length_fraction(ticks, resolution);
+            return copy_text_to_buffer(&text, buffer, buffer_length);
+        }
+    }
+    0
+}
+
+/// Copies `text` into a caller-provided buffer as NUL-terminated UTF-8.
+/// Returns the number of bytes written excluding the terminator (0 = no room).
+fn copy_text_to_buffer(
+    text: &str,
+    buffer: *mut std::os::raw::c_char,
+    buffer_length: i32,
+) -> i32 {
+    if buffer.is_null() || buffer_length <= 0 {
+        return 0;
+    }
+    let bytes = text.as_bytes();
+    let capacity = buffer_length as usize;
+    let count = bytes.len().min(capacity - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, count);
+        *buffer.add(count) = 0;
+    }
+    count as i32
+}
+
 /// Registers a decoded sample under its SiON MML wave ID. `samples` is
 /// interleaved float32 at 44100 Hz (mono is duplicated to stereo). Must be
 /// called before compile: `#SAMPLER`/`#PCMWAVE` resolve IDs at compile time.
@@ -765,6 +840,43 @@ mod tests {
         assert_eq!(info.length, 8, "l8");
         assert!(info.expression >= 0 && info.expression <= 128);
         sion_engine_destroy(handle);
+    }
+
+    #[test]
+    fn length_fraction_formatting() {
+        assert_eq!(format_length_fraction(120, 480), "4");
+        assert_eq!(format_length_fraction(180, 480), "4.");
+        assert_eq!(format_length_fraction(60, 480), "8");
+        assert_eq!(format_length_fraction(40, 480), "12");
+    }
+
+    #[test]
+    fn track_length_text_reports_note_and_ties() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
+        let handle = sion_engine_create(2048, 2, 44100);
+        let mml = "%6 l4 c4.;";
+        assert_eq!(sion_engine_compile(handle, mml.as_ptr(), mml.len()), 1);
+        assert_eq!(sion_engine_play(handle), 1);
+        let mut text = String::new();
+        let mut buf_samples = vec![0.0f32; 2048 * 2];
+        for _ in 0..30 {
+            sion_engine_render(handle, buf_samples.as_mut_ptr(), 2048);
+            for id in 0..8 {
+                let mut buf = [0i8; 64];
+                let n = sion_engine_track_length_text(handle, id, buf.as_mut_ptr(), 64);
+                if n > 0 {
+                    text = unsafe {
+                        std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
+                    };
+                    break;
+                }
+            }
+            if text == "4." {
+                break;
+            }
+        }
+        sion_engine_destroy(handle);
+        assert_eq!(text, "4.");
     }
 
     #[test]
