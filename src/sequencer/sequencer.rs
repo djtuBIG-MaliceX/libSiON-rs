@@ -1186,6 +1186,14 @@ impl SiMMLSequencer {
                 .borrow_mut()
                 .initialize_voice(number)
                 .expect("SiMMLSequencer: voice is null (C++ deref UB)");
+            voice.borrow_mut().kind = match p_command.as_str() {
+                "#OPM@" => 1,
+                "#OPN@" => 2,
+                "#OPL@" => 3,
+                "#OPX@" => 4,
+                "#MA@" => 5,
+                _ => 0,
+            };
             let params = voice.borrow().channel_params.clone();
             parse_params(&mut params.borrow_mut(), &content);
             if !postfix.is_empty() {

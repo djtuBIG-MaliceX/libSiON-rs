@@ -183,6 +183,11 @@ pub struct SionTrackInfo {
     pub note_on_sequence: i32,
     /// 1 while the channel's current note is keyed on.
     pub is_note_on: i32,
+    /// Total compiled length of the track's sequence, in ticks.
+    pub tick_count: i32,
+    /// Instrument definition family (0=`#@`, 1=OPM, 2=OPN, 3=OPL, 4=OPX,
+    /// 5=MA, 6=AL).
+    pub voice_kind: i32,
 }
 
 /// Idempotent global setup (ref tables + message sink).
@@ -540,6 +545,8 @@ pub extern "C" fn sion_engine_track_info(
             pan_is_fine: if track.is_pan_fine() { 1 } else { 0 },
             note_on_sequence: track.get_note_on_sequence(),
             is_note_on: if track.is_note_on() { 1 } else { 0 },
+            tick_count: track.get_sequence_length(),
+            voice_kind: track.get_voice_kind(),
         },
         Err(_) => return 0,
     };
@@ -767,6 +774,8 @@ mod tests {
             pan_is_fine: 0,
             note_on_sequence: 0,
             is_note_on: 0,
+            tick_count: 0,
+            voice_kind: 0,
         };
         let mut found = -1;
         for _ in 0..32 {
@@ -825,6 +834,8 @@ mod tests {
             pan_is_fine: 0,
             note_on_sequence: 0,
             is_note_on: 0,
+            tick_count: 0,
+            voice_kind: 0,
         };
         for _ in 0..8 {
             sion_engine_render(handle, buf.as_mut_ptr(), 2048);
@@ -848,6 +859,45 @@ mod tests {
         assert_eq!(format_length_fraction(180, 480), "4.");
         assert_eq!(format_length_fraction(60, 480), "8");
         assert_eq!(format_length_fraction(40, 480), "12");
+    }
+
+    #[test]
+    fn track_info_reports_voice_kind() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
+        let handle = sion_engine_create(2048, 2, 44100);
+        let mml = "#OPM@0{0,0,0,0,0,0,0,0,0,0,0,0,0};%6 @0 c;";
+        assert_eq!(sion_engine_compile(handle, mml.as_ptr(), mml.len()), 1);
+        assert_eq!(sion_engine_play(handle), 1);
+        let mut buf = vec![0.0f32; 2048 * 2];
+        for _ in 0..4 {
+            sion_engine_render(handle, buf.as_mut_ptr(), 2048);
+        }
+        let mut info: SionTrackInfo = unsafe { std::mem::zeroed() };
+        assert_eq!(sion_engine_track_info(handle, 0, &mut info), 1);
+        sion_engine_destroy(handle);
+        assert_eq!(info.voice_kind, 1, "OPM voice");
+    }
+
+    #[test]
+    fn track_info_reports_compiled_tick_count() {
+        let _sink_guard = crate::error::SINK_TEST_LOCK.lock().unwrap();
+        let handle = sion_engine_create(2048, 2, 44100);
+        let mml = "%6 l4 c;%6 l8 d;";
+        assert_eq!(sion_engine_compile(handle, mml.as_ptr(), mml.len()), 1);
+        assert_eq!(sion_engine_play(handle), 1);
+        let mut buf = vec![0.0f32; 2048 * 2];
+        for _ in 0..4 {
+            sion_engine_render(handle, buf.as_mut_ptr(), 2048);
+        }
+        let mut ticks = Vec::new();
+        for i in 0..sion_engine_track_count(handle) {
+            let mut info: SionTrackInfo = unsafe { std::mem::zeroed() };
+            assert_eq!(sion_engine_track_info(handle, i, &mut info), 1);
+            ticks.push(info.tick_count);
+        }
+        sion_engine_destroy(handle);
+        ticks.sort_unstable();
+        assert_eq!(ticks, vec![240, 480]);
     }
 
     #[test]

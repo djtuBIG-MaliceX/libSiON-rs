@@ -455,6 +455,32 @@ impl SiMMLTrack {
         self.default_length = p_value;
     }
 
+    /// Instrument definition family of the selected voice (0 = `#@`).
+    pub fn get_voice_kind(&self) -> i32 {
+        let Some(data) = self.mml_data.as_ref() else {
+            return 0;
+        };
+        if self.voice_index < 0 {
+            return 0;
+        }
+        data.borrow()
+            .fm_voices
+            .get(self.voice_index as usize)
+            .and_then(|v| v.as_ref())
+            .map(|v| v.borrow().kind as i32)
+            .unwrap_or(0)
+    }
+
+    /// Total tick length of the track's compiled sequence.
+    pub fn get_sequence_length(&self) -> i32 {
+        match self.executor.get_sequence() {
+            Some(seq) => {
+                crate::sequencer::base::mml_sequence::MMLSequence::get_event_length(&seq)
+            }
+            None => 0,
+        }
+    }
+
     /// Tick length of the note currently sounding (0 when unknown).
     pub fn get_note_length_ticks(&self) -> i32 {
         self.note_length_ticks

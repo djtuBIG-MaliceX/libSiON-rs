@@ -70,6 +70,9 @@ pub struct SiMMLVoice {
 
     pub chip_type: i32,
     pub module_type: i32,
+    /// Definition command family: 0=#@, 1=#OPM@, 2=#OPN@, 3=#OPL@,
+    /// 4=#OPX@, 5=#MA@, 6=#AL@.
+    pub kind: u8,
     pub channel_num: i32,
     pub pms_tension: i32,
 
@@ -518,6 +521,7 @@ impl SiMMLVoice {
             note_off_note_envelope_step: 1,
             chip_type: CHIP_SIOPM,
             module_type: MODULE_GENERIC_PG,
+            kind: 0,
             channel_num: -1,
             pms_tension: 8,
             channel_params: Rc::new(RefCell::new(ChannelParams::new())),
