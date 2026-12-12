@@ -13,6 +13,7 @@
 //! `ERR_*` macro, the first line must be reproduced **verbatim** — for the
 //! no-custom-message variants that means the stringified C++ condition text.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -29,6 +30,20 @@ pub static SINK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn sink_mutex() -> &'static Mutex<Option<ErrorOutput>> {
     ERROR_SINK.get_or_init(|| Mutex::new(None))
+}
+
+thread_local! {
+    /// UTF-16 offset in the original MML currently being compiled/parsed.
+    /// Set by the parser/sequencer so diagnostics can carry a source line.
+    static CURRENT_SRC_POS: Cell<i32> = const { Cell::new(-1) };
+}
+
+pub fn set_current_src_pos(p_value: i32) {
+    CURRENT_SRC_POS.with(|c| c.set(p_value));
+}
+
+pub fn current_src_pos() -> i32 {
+    CURRENT_SRC_POS.with(|c| c.get())
 }
 
 /// Replace the error sink (tests capture output here). `None` restores stderr.

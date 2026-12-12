@@ -803,6 +803,7 @@ impl MMLParser {
                 .get(start)
                 .map_or(-1, |pos| *pos as i32);
             self.current_src_pos2 = self.src_map2.get(start).copied().unwrap_or(-1);
+            crate::error::set_current_src_pos(self.current_src_pos);
             // Leftmost-first re-find at the recorded start reproduces the
             // original `RegExMatch` capture set.
             let Some(caps) = re.captures_at(&subject, start) else {

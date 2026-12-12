@@ -45,6 +45,8 @@ pub struct SionEngineHandle {
 unsafe impl Send for SionEngineHandle {}
 
 static MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Source offsets parallel to `MESSAGES` (UTF-16, -1 = unknown).
+static MESSAGE_POS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
 /// Process-global error sink that feeds `MESSAGES`.
 ///
@@ -59,9 +61,10 @@ fn install_error_sink() {
 }
 
 fn push_engine_message(text: &str) {
+    let src_pos = error::current_src_pos();
     match text.strip_prefix("ERROR: ") {
-        Some(rest) => push_message(&format!("WARNING: {rest}")),
-        None => push_message(text),
+        Some(rest) => push_message_at(&format!("WARNING: {rest}"), src_pos),
+        None => push_message_at(text, src_pos),
     }
 }
 
@@ -70,6 +73,10 @@ fn messages() -> MutexGuard<'static, Vec<String>> {
 }
 
 fn push_message(text: &str) {
+    push_message_at(text, -1);
+}
+
+fn push_message_at(text: &str, src_pos: i32) {
     let mut list = messages();
     if list.len() >= MAX_MESSAGES {
         return;
@@ -83,6 +90,9 @@ fn push_message(text: &str) {
         body.truncate(cut);
     }
     list.push(body);
+    drop(list);
+    let mut positions = MESSAGE_POS.lock().unwrap_or_else(|e| e.into_inner());
+    positions.push(src_pos);
 }
 
 /// Per-thread SiON setup. Reference tables and the parser arena are
@@ -112,6 +122,7 @@ fn read_utf8(ptr: *const u8, len: usize) -> Option<String> {
 
 fn clear_messages() {
     messages().clear();
+    MESSAGE_POS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Writes `text` into the caller buffer (UTF-8, NUL padded). Returns the byte
@@ -455,6 +466,16 @@ pub extern "C" fn sion_engine_message(index: i32, buf: *mut u8, cap: i32) -> i32
         Some(text) => write_out(text, buf, cap),
         None => -1,
     }
+}
+
+/// UTF-16 source offset of message `index` in the original MML, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn sion_engine_message_src_pos(index: i32) -> i32 {
+    if index < 0 {
+        return -1;
+    }
+    let positions = MESSAGE_POS.lock().unwrap_or_else(|e| e.into_inner());
+    positions.get(index as usize).copied().unwrap_or(-1)
 }
 
 /// Driver version string (`0.7.0.0 beta8`), for the About/log output.

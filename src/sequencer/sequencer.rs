@@ -3324,7 +3324,14 @@ impl MMLSequencerTrait for SiMMLSequencer {
                 if res.g2 == "END" {
                     break; // The #END command.
                 }
-                if !self.parse_system_command_before(res.g1.clone(), res.g4.clone()) {
+                let cmd_pos = mml_origin
+                    .get(res.full_start)
+                    .copied()
+                    .unwrap_or(original_len_utf16) as i32;
+                crate::error::set_current_src_pos(cmd_pos);
+                let handled = self.parse_system_command_before(res.g1.clone(), res.g4.clone());
+                crate::error::set_current_src_pos(-1);
+                if !handled {
                     // If parsing returned false, we'll try it again after
                     // compiling MML.
                     expanded_mml.push_str(&mml[res.full_start..res.full_end]);
