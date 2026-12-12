@@ -179,6 +179,10 @@ pub struct SionTrackInfo {
     pub src_pos2: i32,
     /// 1 when pan came from `@p` (fine), 0 when from `p`.
     pub pan_is_fine: i32,
+    /// Monotonic count of sequenced notes (includes slurs).
+    pub note_on_sequence: i32,
+    /// 1 while the channel's current note is keyed on.
+    pub is_note_on: i32,
 }
 
 /// Idempotent global setup (ref tables + message sink).
@@ -534,6 +538,8 @@ pub extern "C" fn sion_engine_track_info(
             key_on_sequence: track.get_key_on_sequence(),
             src_pos2: track.get_executor().get_last_src_pos2(),
             pan_is_fine: if track.is_pan_fine() { 1 } else { 0 },
+            note_on_sequence: track.get_note_on_sequence(),
+            is_note_on: if track.is_note_on() { 1 } else { 0 },
         },
         Err(_) => return 0,
     };
@@ -684,6 +690,8 @@ mod tests {
             key_on_sequence: 0,
             src_pos2: -1,
             pan_is_fine: 0,
+            note_on_sequence: 0,
+            is_note_on: 0,
         };
         let mut found = -1;
         for _ in 0..32 {
@@ -740,6 +748,8 @@ mod tests {
             key_on_sequence: 0,
             src_pos2: -1,
             pan_is_fine: 0,
+            note_on_sequence: 0,
+            is_note_on: 0,
         };
         for _ in 0..8 {
             sion_engine_render(handle, buf.as_mut_ptr(), 2048);

@@ -262,6 +262,7 @@ pub struct SiMMLTrack {
     // Playback.
     key_on_counter: i32,
     key_on_sequence: i32,
+    note_on_sequence: i32,
     key_on_length: i32,
     key_on_delay: i32,
     flag_no_key_on: bool,
@@ -459,6 +460,15 @@ impl SiMMLTrack {
     /// Monotonic count of real key-ons (slurs/portamento do not increment).
     pub fn get_key_on_sequence(&self) -> i32 {
         self.key_on_sequence
+    }
+
+    /// Monotonic count of sequenced notes (includes slurs/delayed keys).
+    pub fn get_note_on_sequence(&self) -> i32 {
+        self.note_on_sequence
+    }
+
+    pub fn is_note_on(&self) -> bool {
+        self.chan().borrow().is_note_on()
     }
     pub fn set_quantize_count(&mut self, p_value: i32) {
         self.quantize_count = p_value;
@@ -1396,6 +1406,7 @@ impl SiMMLTrack {
 
     fn mml_key_on(&mut self, p_note: i32, ctx: &mut dyn ChipContext) {
         self.note = p_note;
+        self.note_on_sequence = self.note_on_sequence.wrapping_add(1);
         self.track_start_delay = 0;
 
         if self.key_on_delay != 0 {
@@ -1543,6 +1554,7 @@ impl SiMMLTrack {
 
         self.key_on_counter = 0;
         self.key_on_sequence = 0;
+        self.note_on_sequence = 0;
         self.key_on_length = 0;
         self.key_on_delay = 0;
         self.flag_no_key_on = false;
@@ -1729,6 +1741,7 @@ impl SiMMLTrack {
             event_trigger_type_on: NO_EVENTS,
             event_trigger_type_off: NO_EVENTS,
 
+            note_on_sequence: 0,
             key_on_sequence: 0,
             key_on_counter: 0,
             key_on_length: 0,
