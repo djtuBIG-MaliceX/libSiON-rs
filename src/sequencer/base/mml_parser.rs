@@ -247,6 +247,11 @@ pub struct MMLParser {
 
     terminator: MmlEventRef,
     last_event: MmlEventRef,
+    /// Last chain event as C++ `_last_event` would see it: identical to
+    /// `last_event` except that host-reporting `LENGTH` events (see
+    /// `op_length`) are skipped. All parser decisions use this so the added
+    /// reporting events cannot change parse semantics.
+    last_command_event: MmlEventRef,
     last_sequence_head: MmlEventRef,
     repeat_stack: VecDeque<MmlEventRef>,
 
@@ -328,6 +333,7 @@ impl MMLParser {
             is_last_event_length: false,
             terminator: 0,
             last_event: 0,
+            last_command_event: 0,
             last_sequence_head: 0,
             repeat_stack: VecDeque::new(),
             interrupt_interval: 0,
@@ -347,6 +353,7 @@ impl MMLParser {
         parser.events.push(MMLEvent::new(0, 0, 0));
         parser.terminator = 0;
         parser.last_event = 0;
+        parser.last_command_event = 0;
         parser.last_sequence_head = 0;
         parser
     }
@@ -624,6 +631,12 @@ impl MMLParser {
         self.events[new_event].set_src_pos2(self.current_src_pos2);
         self.events[self.last_event].set_next(Some(new_event));
         self.last_event = new_event;
+        // Host-reporting LENGTH events (emitted by `op_length`) are not part
+        // of the C++ parser model, so parser decisions skip them while the
+        // event chain itself keeps them.
+        if p_event_id != mml_event::LENGTH {
+            self.last_command_event = new_event;
+        }
 
         self.last_event
     }
@@ -638,14 +651,14 @@ impl MMLParser {
         if p_note_option {
             // Note option events are inserted after NOTE.
             cpp_err_fail_cond_v_msg!(
-                self.events[self.last_event].get_id() != mml_event::NOTE,
+                self.events[self.last_command_event].get_id() != mml_event::NOTE,
                 "_last_event->get_id() != MMLEvent::NOTE",
                 None,
                 "nullptr",
                 "MMLParser: Commands '*' and '&' can only come after a note."
             );
-            let length = self.events[self.last_event].get_length();
-            self.events[self.last_event].set_length(0);
+            let length = self.events[self.last_command_event].get_length();
+            self.events[self.last_command_event].set_length(0);
             self.push_mml_event(p_event_id, p_data, length);
         } else {
             // Create channel data chain.
@@ -658,9 +671,9 @@ impl MMLParser {
 
             // Concatenate REST events.
             } else if p_event_id == mml_event::REST
-                && self.events[self.last_event].get_id() == mml_event::REST
+                && self.events[self.last_command_event].get_id() == mml_event::REST
             {
-                let last = self.last_event;
+                let last = self.last_command_event;
                 let new_length =
                     self.events[last].get_length() + p_length;
                 self.events[last].set_length(new_length);
@@ -689,6 +702,7 @@ impl MMLParser {
         self.system_event_index = 0;
         self.sequence_mml_index = 0;
         self.last_event = self.terminator;
+        self.last_command_event = self.terminator;
         self.last_sequence_head = self.push_mml_event(mml_event::SEQUENCE_HEAD, 0, 0);
 
         self.reset_state_track();
@@ -985,7 +999,7 @@ impl MMLParser {
             // System events.
             } else if !group_str(&caps, REX_SYSTEM).is_empty() {
                 cpp_err_fail_cond_v_msg!(
-                    self.events[self.last_event].get_id() != mml_event::SEQUENCE_HEAD,
+                    self.events[self.last_command_event].get_id() != mml_event::SEQUENCE_HEAD,
                     "_last_event->get_id() != MMLEvent::SEQUENCE_HEAD",
                     None,
                     "nullptr",
@@ -1026,8 +1040,8 @@ impl MMLParser {
             "MMLParser: Too many items in the repeat stack for command '['."
         );
 
-        if self.events[self.last_event].get_id() != mml_event::SEQUENCE_HEAD {
-            let last = self.last_event;
+        if self.events[self.last_command_event].get_id() != mml_event::SEQUENCE_HEAD {
+            let last = self.last_event; // Chain tail, including reporting events.
             self.events[self.last_sequence_head].set_jump(Some(last));
         }
 
@@ -1118,22 +1132,25 @@ impl MMLParser {
 
     fn op_length(&mut self, p_length: i32, p_period: i32, p_raw: i32) {
         self.static_length = self.calculate_length(p_length, p_period);
-        self.is_last_event_length = true;
         // Report the raw `l` value so hosts can show the current default
         // length (the parser state itself is shared and tick-based).
         if p_raw != i32::MIN && p_raw > 0 {
             self.add_mml_event(mml_event::LENGTH, p_raw, 0, false);
         }
+        // Set after the reporting event: `add_mml_event` clears the flag, and
+        // the C++ parser (which has no LENGTH event) leaves it set so a
+        // following tie extends the default length (`l1^1^1^1`).
+        self.is_last_event_length = true;
     }
 
     fn op_tie(&mut self, p_length: i32, p_period: i32) {
         if self.is_last_event_length {
             self.static_length += self.calculate_length(p_length, p_period);
         } else {
-            let last_id = self.events[self.last_event].get_id();
+            let last_id = self.events[self.last_command_event].get_id();
             if last_id == mml_event::REST || last_id == mml_event::NOTE {
                 let add = self.calculate_length(p_length, p_period);
-                let last = self.last_event;
+                let last = self.last_command_event;
                 let new_length = self.events[last].get_length() + add;
                 self.events[last].set_length(new_length);
             } else {
@@ -1270,10 +1287,10 @@ impl MMLParser {
             .volume_polarization;
         let value = p_value * polarization;
 
-        let last_id = self.events[self.last_event].get_id();
+        let last_id = self.events[self.last_command_event].get_id();
         if last_id == mml_event::VOLUME_SHIFT || last_id == mml_event::VOLUME {
-            let data = self.events[self.last_event].get_data();
-            self.events[self.last_event].set_data(data + value);
+            let data = self.events[self.last_command_event].get_data();
+            self.events[self.last_command_event].set_data(data + value);
         } else {
             self.add_mml_event(mml_event::VOLUME_SHIFT, value, 0, false);
         }
@@ -1367,7 +1384,7 @@ impl MMLParser {
         // into different frames. Setting _interrupt_interval to 0 disables
         // this behavior.
 
-        if self.events[self.last_event].get_id() == mml_event::SEQUENCE_HEAD {
+        if self.events[self.last_command_event].get_id() == mml_event::SEQUENCE_HEAD {
             return false; // Last sequence was empty, continue parsing the next one immediately.
         }
 
@@ -1392,5 +1409,84 @@ impl MMLParser {
             return false;
         }
         self.interrupt_interval < (ticks_msec() as i32 - self.start_time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parses `p_mml` and returns `(id, length, data)` for each event in the
+    /// first sequence (the reporting `LENGTH` events included).
+    fn parse_events(p_mml: &str) -> Vec<(i32, i32, i32)> {
+        let parser = instance();
+        let mut parser = parser.borrow_mut();
+        parser.prepare_parse(
+            Rc::new(RefCell::new(MMLParserSettings::default())),
+            p_mml.to_string(),
+        );
+        let head = parser.parse(0).expect("parse should return the head event");
+        let mut out = Vec::new();
+        let mut current = parser.events[head].get_next();
+        while let Some(event) = current {
+            let event_ref = &parser.events[event];
+            out.push((
+                event_ref.get_id(),
+                event_ref.get_length(),
+                event_ref.get_data(),
+            ));
+            current = event_ref.get_next();
+        }
+        out
+    }
+
+    fn length_of_first(p_events: &[(i32, i32, i32)], p_id: i32) -> i32 {
+        p_events
+            .iter()
+            .find(|(id, _, _)| *id == p_id)
+            .map_or_else(|| panic!("event {p_id} missing"), |(_, length, _)| *length)
+    }
+
+    /// Ties after `l` extend the default length (C++ `_is_last_event_length`
+    /// survives `_op_length`, which emits no event).
+    #[test]
+    fn tie_after_length_extends_default_length() {
+        let whole = length_of_first(&parse_events("l1c"), mml_event::NOTE);
+        let tied = length_of_first(&parse_events("l1^1^1^1c"), mml_event::NOTE);
+        assert_eq!(tied, whole * 4);
+
+        let quarter = length_of_first(&parse_events("l4c"), mml_event::NOTE);
+        let tied = length_of_first(&parse_events("l4^4^4c"), mml_event::NOTE);
+        assert_eq!(tied, quarter * 3);
+    }
+
+    /// `l` reporting events must not break rest concatenation.
+    #[test]
+    fn rests_merge_across_length_commands() {
+        let events = parse_events("r1l4r1c");
+        let rests: Vec<_> = events
+            .iter()
+            .filter(|(id, _, _)| *id == mml_event::REST)
+            .collect();
+        assert_eq!(rests.len(), 1, "adjacent rests must merge: {events:?}");
+        let single = length_of_first(&parse_events("l1r1"), mml_event::REST);
+        assert_eq!(rests[0].1, single * 2);
+    }
+
+    /// `&` right after `l` still attaches to the preceding note, as in C++.
+    #[test]
+    fn note_option_after_length_attaches_to_note() {
+        let note_length = length_of_first(&parse_events("l4c"), mml_event::NOTE);
+        let events = parse_events("c4l8&d");
+        let note = events
+            .iter()
+            .find(|(id, _, _)| *id == mml_event::NOTE)
+            .expect("note");
+        assert_eq!(note.1, 0, "note length moved into the slur: {events:?}");
+        let slur = events
+            .iter()
+            .find(|(id, _, _)| *id == mml_event::SLUR)
+            .expect("slur");
+        assert_eq!(slur.1, note_length);
     }
 }
