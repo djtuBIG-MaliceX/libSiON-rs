@@ -272,7 +272,7 @@ impl ChannelPcm {
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
                     + (self.amplitude_modulation_output_level
-                        >> o.get_amplitude_modulation_shift());
+                        >> o.amplitude_modulation_shift);
                 output = table.borrow().log_table[log_idx as usize];
             }
 
@@ -381,7 +381,7 @@ impl ChannelPcm {
                     let mut log_idx = o.get_wave_value(t);
                     log_idx += o.get_eg_output()
                         + (self.amplitude_modulation_output_level
-                            >> o.get_amplitude_modulation_shift());
+                            >> o.amplitude_modulation_shift);
                     output_left = table.borrow().log_table[log_idx as usize];
                 }
 
@@ -391,7 +391,7 @@ impl ChannelPcm {
                     let mut log_idx = o.get_wave_value(t);
                     log_idx += o.get_eg_output()
                         + (self.amplitude_modulation_output_level
-                            >> o.get_amplitude_modulation_shift());
+                            >> o.amplitude_modulation_shift);
                     output_right = table.borrow().log_table[log_idx as usize];
                 }
             }

@@ -771,7 +771,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -827,7 +827,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -848,7 +848,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -913,7 +913,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -934,7 +934,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -955,7 +955,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -1024,7 +1024,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -1045,7 +1045,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -1066,7 +1066,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -1087,7 +1087,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 let output = table.borrow().log_table[log_idx as usize];
 
                 o.get_feed_pipe().borrow_mut().set_value(output);
@@ -1255,7 +1255,7 @@ impl ChannelFm {
                     let mut log_idx = o.get_wave_value(t);
                     log_idx += o.get_eg_output()
                         + (self.amplitude_modulation_output_level
-                            >> o.get_amplitude_modulation_shift());
+                            >> o.amplitude_modulation_shift);
                     output = table.borrow().log_table[log_idx as usize];
 
                     o.get_feed_pipe().borrow_mut().set_value(output);
@@ -1327,7 +1327,7 @@ impl ChannelFm {
 
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
-                    + (self.amplitude_modulation_output_level >> o.get_amplitude_modulation_shift());
+                    + (self.amplitude_modulation_output_level >> o.amplitude_modulation_shift);
                 output0 = table.borrow().log_table[log_idx as usize];
             }
 
@@ -1339,7 +1339,7 @@ impl ChannelFm {
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
                     + (self.amplitude_modulation_output_level
-                        >> ope0.borrow().get_amplitude_modulation_shift());
+                        >> ope0.borrow().amplitude_modulation_shift);
                 output1 = table.borrow().log_table[log_idx as usize];
             }
 
@@ -1408,7 +1408,7 @@ impl ChannelFm {
                     log_idx += o.get_wave_value(t);
                     log_idx += o.get_eg_output()
                         + (self.amplitude_modulation_output_level
-                            >> ope0.borrow().get_amplitude_modulation_shift());
+                            >> ope0.borrow().amplitude_modulation_shift);
                     output = table.borrow().log_table[log_idx as usize];
                 }
             }
@@ -1478,7 +1478,7 @@ impl ChannelFm {
                 let mut log_idx = o.get_wave_value(t);
                 log_idx += o.get_eg_output()
                     + (self.amplitude_modulation_output_level
-                        >> ope0.borrow().get_amplitude_modulation_shift());
+                        >> ope0.borrow().amplitude_modulation_shift);
                 output = table.borrow().log_table[log_idx as usize];
             }
 
